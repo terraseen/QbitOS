@@ -21,13 +21,42 @@ pub enum BackendError {
 pub trait ToolBackend: Send + Sync {
     /// Execute a tool call with the given name and arguments.
     async fn call(&self, tool: &str, args: &serde_json::Value) -> Result<serde_json::Value, BackendError>;
+
+    /// List the tools available through this backend.
+    /// Backends that don't support listing return an empty vector.
+    #[must_use]
+    fn list_tools(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// The output of an inference call: generated text plus a confidence score.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InferenceOutput {
+    /// The generated text.
+    pub text: String,
+    /// Confidence in the response, in `[0.0, 1.0]` where meaningful.
+    pub confidence: f32,
+}
+
+impl InferenceOutput {
+    /// Create a new inference output.
+    #[must_use]
+    pub fn new(text: impl Into<String>, confidence: f32) -> Self {
+        Self { text: text.into(), confidence }
+    }
 }
 
 /// A backend that performs inference (LLM calls).
+///
+/// The backend itself always produces *some* answer: stub backends return
+/// marker text with `0.0` confidence, real backends compose a response from
+/// the cognitive architecture. Callers treat low confidence as a signal, not
+/// an error.
 #[async_trait]
 pub trait InferBackend: Send + Sync {
     /// Generate a response for the given prompt.
-    async fn infer(&self, prompt: &str, context: &serde_json::Value) -> Result<String, BackendError>;
+    async fn infer(&self, prompt: &str, context: &serde_json::Value) -> InferenceOutput;
 }
 
 /// A no-op tool backend that returns empty results (for testing).
@@ -56,6 +85,10 @@ impl ToolBackend for NoopToolBackend {
         self.call_count.fetch_add(1, Ordering::Relaxed);
         Ok(serde_json::json!({"tool": tool, "result": "noop"}))
     }
+
+    fn list_tools(&self) -> Vec<String> {
+        vec!["noop".into()]
+    }
 }
 
 /// A no-op infer backend that returns canned responses (for testing).
@@ -80,9 +113,9 @@ impl NoopInferBackend {
 
 #[async_trait]
 impl InferBackend for NoopInferBackend {
-    async fn infer(&self, prompt: &str, _context: &serde_json::Value) -> Result<String, BackendError> {
+    async fn infer(&self, prompt: &str, _context: &serde_json::Value) -> InferenceOutput {
         self.call_count.fetch_add(1, Ordering::Relaxed);
-        Ok(format!("[noop-infer] {prompt}"))
+        InferenceOutput::new(format!("[noop-infer] {prompt}"), 0.0)
     }
 }
 
@@ -94,7 +127,7 @@ pub struct InMemoryToolBackend {
 impl InMemoryToolBackend {
     /// Create a new in-memory tool backend with the given handler.
     #[must_use]
-    pub fn new<F>(handler: F) -> Self
+    pub fn new<F>(handler F) -> Self
     where
         F: Fn(&str, &serde_json::Value) -> Result<serde_json::Value, BackendError> + Send + Sync + 'static,
     {

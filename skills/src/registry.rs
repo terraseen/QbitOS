@@ -68,6 +68,12 @@ pub struct Skill {
     pub total_latency_ms: u64,
     /// Last execution timestamp (Unix epoch ms).
     pub last_executed_at: Option<i64>,
+    /// Tags used for categorization and lookup (e.g. "nlp", "code").
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Criteria that define a successful execution (human-readable checks).
+    #[serde(default)]
+    pub success_criteria: Vec<String>,
 }
 
 impl Skill {
@@ -83,6 +89,8 @@ impl Skill {
             success_count: 0,
             total_latency_ms: 0,
             last_executed_at: None,
+            tags: Vec::new(),
+            success_criteria: Vec::new(),
         }
     }
 
@@ -90,6 +98,26 @@ impl Skill {
     pub fn add_step(&mut self, step: SkillStep) -> &mut SkillStep {
         self.steps.push(step);
         self.steps.last_mut().expect("just pushed")
+    }
+
+    /// Add a tag to this skill. Tags are unique: adding an existing tag
+    /// is a no-op.
+    pub fn add_tag(&mut self, tag: impl Into<String>) {
+        let tag = tag.into();
+        if !self.tags.contains(&tag) {
+            self.tags.push(tag);
+        }
+    }
+
+    /// Add a success criterion to this skill.
+    pub fn add_success_criterion(&mut self, criterion: impl Into<String>) {
+        self.success_criteria.push(criterion.into());
+    }
+
+    /// Returns `true` if this skill has the given tag.
+    #[must_use]
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.tags.iter().any(|t| t == tag)
     }
 
     /// Compute the success rate (0.0 to 1.0).
@@ -322,5 +350,37 @@ mod tests {
         assert_eq!(skill.steps.len(), 2);
         assert_eq!(skill.steps[0].kind, StepKind::Read);
         assert_eq!(skill.steps[1].kind, StepKind::Infer);
+    }
+
+    #[test]
+    fn tags_and_success_criteria() {
+        let mut skill = Skill::new("test", "test");
+        skill.add_tag("nlp");
+        skill.add_tag("nlp"); // duplicate — should be ignored
+        skill.add_success_criterion("output_is_valid_json");
+        assert_eq!(skill.tags, vec!["nlp".to_string()]);
+        assert!(skill.has_tag("nlp"));
+        assert!(!skill.has_tag("code"));
+        assert_eq!(skill.success_criteria.len(), 1);
+    }
+
+    #[test]
+    fn skill_deserializes_without_optional_fields() {
+        // Old serialized skills (before tags / success_criteria existed)
+        // must still load, thanks to #[serde(default)].
+        let json = serde_json::json!({
+            "id": 1,
+            "name": "legacy",
+            "description": "old skill",
+            "steps": [],
+            "execution_count": 3,
+            "success_count": 2,
+            "total_latency_ms": 120,
+            "last_executed_at": null
+        });
+        let skill: Skill = serde_json::from_value(json).expect("legacy skill must deserialize");
+        assert!(skill.tags.is_empty());
+        assert!(skill.success_criteria.is_empty());
+        assert_eq!(skill.execution_count, 3);
     }
 }

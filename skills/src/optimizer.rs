@@ -52,6 +52,68 @@ impl SkillOptimizer {
         }
     }
 
+    /// Run a read-only audit of the registry.
+    ///
+    /// Produces the same suggestions as [`SkillOptimizer::optimize`] but
+    /// never mutates the registry — the caller decides what to apply (e.g.
+    /// via [`SkillOptimizer::apply_prunes`]).
+    #[must_use]
+    pub fn audit(&self, registry: &SkillRegistry) -> Vec<SkillSuggestion> {
+        let mut suggestions = Vec::new();
+        for skill in registry.list() {
+            if skill.execution_count < self.min_samples {
+                continue;
+            }
+            let success_rate = skill.success_rate();
+            let mean_latency = skill.mean_latency_ms();
+            let suggestion = if success_rate < self.prune_threshold {
+                format!(
+                    "Prune: success rate {:.1}% is below {:.1}% threshold",
+                    success_rate * 100.0,
+                    self.prune_threshold * 100.0
+                )
+            } else if success_rate < self.improve_threshold {
+                format!(
+                    "Improve: success rate {:.1}% is below {:.1}% threshold",
+                    success_rate * 100.0,
+                    self.improve_threshold * 100.0
+                )
+            } else if mean_latency > self.slow_latency_threshold {
+                format!(
+                    "Optimize: mean latency {:.0}ms exceeds {:.0}ms threshold",
+                    mean_latency, self.slow_latency_threshold
+                )
+            } else {
+                continue;
+            };
+            suggestions.push(SkillSuggestion {
+                skill_id: skill.id.unwrap_or(0),
+                name: skill.name,
+                success_rate,
+                mean_latency_ms: mean_latency,
+                suggestion,
+            });
+        }
+        suggestions
+    }
+
+    /// Apply the prune suggestions produced by [`SkillOptimizer::audit`].
+    ///
+    /// Removes every skill whose suggestion starts with `"Prune"` and
+    /// returns the number of skills removed.
+    pub fn apply_prunes(&self, registry: &SkillRegistry, suggestions: &[SkillSuggestion]) -> usize {
+        let to_remove: Vec<SkillId> = suggestions
+            .iter()
+            .filter(|s| s.suggestion.starts_with("Prune"))
+            .map(|s| s.skill_id)
+            .collect();
+        let removed = to_remove.len();
+        for id in to_remove {
+            registry.remove(id);
+        }
+        removed
+    }
+
     /// Run an optimization pass on the registry.
     pub fn optimize(&self, registry: &SkillRegistry) -> OptimizationResult {
         let skills = registry.list();
@@ -131,6 +193,41 @@ impl Default for SkillOptimizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::Skill;
+
+    #[test]
+    fn audit_does_not_mutate_registry() {
+        let reg = SkillRegistry::new();
+        let id = reg.register(Skill::new("bad", "test"));
+        for _ in 0..20 {
+            reg.record_execution(id, false);
+        }
+        let opt = SkillOptimizer::new();
+        let suggestions = opt.audit(&reg);
+        assert_eq!(suggestions.len(), 1);
+        assert!(suggestions[0].suggestion.starts_with("Prune"));
+        // Audit is read-only: the skill must still be registered.
+        assert!(reg.get(id).is_some());
+    }
+
+    #[test]
+    fn apply_prunes_removes_flagged_skills() {
+        let reg = SkillRegistry::new();
+        let bad = reg.register(Skill::new("bad", "test"));
+        let good = reg.register(Skill::new("good", "test"));
+        for _ in 0..20 {
+            reg.record_execution(bad, false);
+        }
+        for _ in 0..20 {
+            reg.record_execution(good, true);
+        }
+        let opt = SkillOptimizer::new();
+        let suggestions = opt.audit(&reg);
+        let removed = opt.apply_prunes(&reg, &suggestions);
+        assert_eq!(removed, 1);
+        assert!(reg.get(bad).is_none());
+        assert!(reg.get(good).is_some());
+    }
 
     #[test]
     fn optimize_prunes_low_success_skills() {

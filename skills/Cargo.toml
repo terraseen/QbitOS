@@ -16,13 +16,17 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 parking_lot = { workspace = true }
 ahash = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, optional = true }
 chrono = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
 
 qbitos-memory = { workspace = true }
+# Real backends (tool VM + native agent). Optional: enabled by the
+# `real-backends` feature so lightweight consumers only pull the core.
+qbitos-tools = { workspace = true, optional = true }
+qbitos-neural-engine = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
@@ -32,4 +36,4 @@ default = []
 # Real backends (LLM inference, tool dispatch) — enables concrete implementations
 # that connect to the neural engine and tool VM. When disabled, only noop backends
 # are available (for testing).
-real-backends = []
+real-backends = ["dep:qbitos-tools", "dep:qbitos-neural-engine", "dep:uuid"]

@@ -113,13 +113,13 @@ impl SkillExecutor {
                     let prompt = step.config.get("prompt")
                         .and_then(|p| p.as_str())
                         .unwrap_or("");
-                    infer.infer(prompt, &context).await.map(|text| {
-                        let mut ctx = context.clone();
-                        if let serde_json::Value::Object(ref mut obj) = ctx {
-                            obj.insert("inference".into(), serde_json::Value::String(text));
-                        }
-                        ctx
-                    })
+                    let output = infer.infer(prompt, &context).await;
+                    let mut ctx = context.clone();
+                    if let serde_json::Value::Object(ref mut obj) = ctx {
+                        obj.insert("inference".into(), serde_json::Value::String(output.text));
+                        obj.insert("inference_confidence".into(), serde_json::json!(output.confidence));
+                    }
+                    Ok(ctx)
                 }
                 StepKind::Tool => {
                     let tool_name = step.config.get("tool")
@@ -200,6 +200,7 @@ impl Default for SkillExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backends::{NoopInferBackend, NoopToolBackend};
     use crate::registry::{Skill, SkillStep};
 
     #[tokio::test]
